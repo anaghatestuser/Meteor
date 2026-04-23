@@ -18,6 +18,7 @@
     "@types/node": "^18.16.18",
     "@types/sockjs": "^0.3.36",
     "@types/sockjs-client": "^1.5.4",
+    "expect-type": "^1.3.0",
     "lefthook": "^2.1.4",
     "oxfmt": "^0.42.0",
     "oxlint": "^1.57.0",
@@ -36,8 +37,9 @@
     "install:e2e": "cd tools/modern-tests && npm install && npx playwright install --with-deps chromium chromium-headless-shell",
     "test:e2e": "cd tools/modern-tests && npm test -- ",
     "checkout:pr": "node scripts/checkout-pr.js",
-    "ts-coverage": "typescript-coverage-report",
-    "ts-coverage:ci": "type-coverage --at-least 80"
+    "types:compile": "npx tsc --noEmit",
+    "types:coverage": "npm run types:compile && type-coverage --at-least 99",
+    "types:coverage:table": "npm run types:compile && node -e \"require('typescript-coverage-report/dist/lib/getCoverage').default().then(d=>{process.stdout.write(require('typescript-coverage-report/dist/lib/reporters/text').generate(d,80)+'\\n');process.exit(d.percentage>=80?0:1)})\""
   },
   "jshintConfig": {
     "esversion": 11
