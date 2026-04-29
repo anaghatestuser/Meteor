@@ -43,6 +43,16 @@ jobs:
         # so run.sh skips the slow `./meteor npm install -g puppeteer` step.
         run: echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
 
+      - name: Kill stale Meteor processes from previous runs
+        # Self-hosted runners reuse the same VM across jobs. If a previous run
+        # was cancelled or timed out, leftover `meteor`/`node` processes can
+        # still hold the test port and break this run.
+        run: |
+          pkill -f "meteor test-packages" || true
+          pkill -f "puppeteer_runner.js" || true
+          pkill -f "test-in-console" || true
+          sleep 1
+
       - name: Restore caches
         uses: actions/cache@v4
         with:
