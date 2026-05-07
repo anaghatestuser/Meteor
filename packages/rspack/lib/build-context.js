@@ -108,6 +108,35 @@ export function ensureRspackBuildContextExists() {
 }
 
 /**
+ * Returns true if the rspack-emitted bundle at the given absolute path contains
+ * async modules (top-level await in its transitive dep graph).
+ *
+ * Detection signals: rspack only emits the async-module wrapper helper
+ * `__webpack_require__.a = (module, body, hasAwait) => { ... }` and the
+ * per-async-import await helper `__rspack_load_async_deps([...])` when at
+ * least one module in the chunk is async. Either signal is sufficient.
+ *
+ * The helpers live in the runtime-helpers section near the END of the bundle
+ * (after all module bodies), so we read the whole file rather than a head
+ * window. Bundles are typically a few hundred KB; reading the full content
+ * is acceptable. If the file doesn't exist yet (first run, before rspack has
+ * emitted anything) or read fails, we conservatively report false; a
+ * subsequent post-compile refresh will re-evaluate.
+ *
+ * @param {string} absBundlePath - Absolute path to the emitted bundle file.
+ * @returns {boolean} True if the bundle contains async modules.
+ */
+function detectAsyncBundle(absBundlePath) {
+  try {
+    const text = fs.readFileSync(absBundlePath, 'utf8');
+    return text.includes('__webpack_require__.a ') ||
+           text.includes('__rspack_load_async_deps');
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
  * Ensures module files exist in the build context directory
  * Creates default module files if they don't exist
  * @returns {void}
@@ -132,6 +161,12 @@ export function ensureModuleFilesExist() {
   const mainServerFiles = {
     entryFile: initialEntrypoints.mainServer || '',
     outputFile: getBuildFilePath({ isMain: true, isServer: true, ...env, role: FILE_ROLE.output, onlyFilename: true }),
+    // See meteor#14395.
+    bundleHasAsync: detectAsyncBundle(path.join(
+      appDir,
+      RSPACK_BUILD_CONTEXT,
+      getBuildFilePath({ isMain: true, isServer: true, ...env, role: FILE_ROLE.output })
+    )),
   };
   const isTestEager =
     initialEntrypoints.testModule == null &&
@@ -147,6 +182,11 @@ export function ensureModuleFilesExist() {
     entryFile: initialEntrypoints.testServer || '',
     outputFile: getBuildFilePath({ isTest: true, isTestModule, isServer: true, role: FILE_ROLE.output, onlyFilename: true }),
     mainEntryFile: mainServerFiles.entryFile,
+    bundleHasAsync: detectAsyncBundle(path.join(
+      appDir,
+      RSPACK_BUILD_CONTEXT,
+      getBuildFilePath({ isTest: true, isTestModule, isServer: true, role: FILE_ROLE.output })
+    )),
   };
   const isTestFullApp = isMeteorAppTestFullApp();
 
@@ -202,8 +242,14 @@ export function ensureModuleFilesExist() {
         return;
       }
 
-      // 3. If it doesn't already start with the new defaultContent, overwrite it
-      if (!existing.includes(defaultContent)) {
+      // 3. If it doesn't already start with the new defaultContent, overwrite it.
+      //    Skip output-role bundle files (`*-rspack.js`) once rspack has populated
+      //    them with the real bundle — re-invocation from the post-compile hook
+      //    would otherwise clobber the emitted bundle with the placeholder.
+      //    See meteor#14395.
+      const looksLikeRspackBundle = filename.endsWith('-rspack.js') &&
+        existing.length > defaultContent.length * 2;
+      if (!looksLikeRspackBundle && !existing.includes(defaultContent)) {
         try {
           fs.writeFileSync(filePath, defaultContent, 'utf8');
         } catch (err) {
@@ -558,7 +604,12 @@ import '../../${config?.entryFile}';`;
     return `/* Link to ⚡ Rspack ${capitalizeFirstLetter(side)} App */
 ${
   (isMeteorBlazeProject() && config?.isClient && '// In Blaze, import happens last so HTML files preload first') ||
-  `import './${config?.outputFile || ''}';`
+  // TLA bridge form is server-only and gated on detected async-ness
+  // of the bundle; see meteor#14395.
+  (config?.isServer && config?.bundleHasAsync
+    ? `import * as __rspackBundleNs from './${config?.outputFile || ''}';
+await Promise.resolve(__rspackBundleNs && __rspackBundleNs.default);`
+    : `import './${config?.outputFile || ''}';`)
 }`;
   }
 
