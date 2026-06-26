@@ -14,11 +14,13 @@ import {
   killProcessByPort,
   killStrayAppProcesses,
   restoreFiles,
+  runBuiltApp,
   runMeteorApp,
   runMeteorCommand,
   runMeteorTests,
   setupMeteorApp,
   snapshotFiles,
+  startMongo,
   wait,
   waitForMeteorOutput,
   waitForPlaywrightConsole
@@ -51,9 +53,9 @@ const WAIT_ON = isCI ? 2000 : 500;
 
 const { linkLocalRspack: _linkLocalRspack } = require('./scripts/link-rspack');
 
-async function linkLocalRspack(appDir) {
+async function linkLocalRspack(appDir, options = {}) {
   if (!npmLinkLocalRspack) return;
-  await _linkLocalRspack(appDir);
+  await _linkLocalRspack(appDir, options);
 }
 
 /**
@@ -159,6 +161,7 @@ export function testMeteorBundler(options) {
  * @param {Object} options - Options for the test
  * @param {string} options.appName - Name of the app ('react', 'typescript', etc)
  * @param {number} options.port - Port to run the app on
+ * @param {string} options.packageManager - Package manager used while setting up the fixture ("npm" or "pnpm")
  * @param {Object} options.filePaths - File paths for the app
  * @param {string} options.filePaths.client - Client file path (e.g., 'client/main.jsx')
  * @param {string} options.filePaths.server - Server file path (e.g., 'server/main.js')
@@ -184,6 +187,8 @@ export function testMeteorRspackBundler(options) {
   const {
     appName,
     port,
+    monorepoAppPath = 'app',
+    packageManager = 'npm',
     // Rspack dev server port. Defaults to 18080 to avoid colliding with dev servers
     // that some skeletons bundle on :8080 (e.g. Angular CLI's webpack-dev-server).
     devServerPort = 18080,
@@ -220,6 +225,9 @@ export function testMeteorRspackBundler(options) {
     testBundleVisualizer = false,
     // Array of file paths to check for existence in the bundle
     checkBundleFilePaths = [],
+    // Whether to boot the built bundle (node main.js) and verify it serves HTTP.
+    // Requires MongoDB; uses the dev bundle's mongod, falling back to MONGO_URL.
+    testBuiltApp = true,
     // Additional behavior for beforeAll and afterAll
     beforeAllBehavior,
     afterAllBehavior,
@@ -275,7 +283,7 @@ export function testMeteorRspackBundler(options) {
       await killProcessByPort([port, devServerPortStr]);
 
       // Setup the Meteor app
-      tempDir = (await setupMeteorApp(appName, { isMonorepo }))?.tempDir;
+      tempDir = (await setupMeteorApp(appName, { isMonorepo, packageManager }))?.tempDir;
 
       // Wait for a margin
       await wait(WAIT_ON);
@@ -286,14 +294,14 @@ export function testMeteorRspackBundler(options) {
       }
 
       // Add Rspack package
-      appDir = isMonorepo ? path.join(tempDir, 'app') : tempDir;
+      appDir = isMonorepo ? path.join(tempDir, monorepoAppPath) : tempDir;
 
       await runMeteorCommand("add", ["rspack"], appDir, {
         checkExitCode: true,
       });
 
       // Link local meteor-rspack so the app picks up the latest dev version
-      await linkLocalRspack(appDir);
+      await linkLocalRspack(appDir, { packageManager });
 
       // Set meteor.modern.verbose to true
       if (verbose) {
@@ -305,6 +313,7 @@ export function testMeteorRspackBundler(options) {
       const result = await runMeteorApp(tempDir, port, {
         waitForOutput: "=> App running at",
         isMonorepo,
+        monorepoAppPath,
         env: { ...env, ...(env.meteorRun || {}) },
       });
       meteorProcess = result.meteorProcess;
@@ -369,7 +378,7 @@ export function testMeteorRspackBundler(options) {
       // Safety net: reap anything the test orphaned before the next one runs.
       await killStrayAppProcesses();
 
-      // Restore mutated files regardless of pass/fail — idempotent on green runs,
+      // Restore mutated files regardless of pass/fail: idempotent on green runs,
       // essential on retries.
       if (fileSnapshot) {
         await restoreFiles(fileSnapshot);
@@ -382,6 +391,7 @@ export function testMeteorRspackBundler(options) {
       const result = await runMeteorApp(tempDir, port, {
         waitForOutput: "=> App running at",
         isMonorepo,
+        monorepoAppPath,
         skipWaitOn: skipClient,
         env: { ...env, ...(env.meteorRun || {}) },
       });
@@ -482,6 +492,7 @@ export function testMeteorRspackBundler(options) {
         waitForOutput: "=> App running at",
         commandOptions: ['--production'],
         isMonorepo,
+        monorepoAppPath,
         skipWaitOn: skipClient,
         env: { ...env, ...(env.meteorRunProduction || {}) },
       });
@@ -586,7 +597,8 @@ export function testMeteorRspackBundler(options) {
         const result = await runMeteorApp(tempDir, port, {
           waitForOutput: "=> App running at",
           commandOptions: ['--extra-packages', 'bundle-visualizer', '--production'],
-          isMonorepo,
+         isMonorepo,
+          monorepoAppPath,
           env: env.meteorRunProduction
         });
         meteorProcess = result.meteorProcess;
@@ -646,6 +658,7 @@ export function testMeteorRspackBundler(options) {
         commandOptions: testFullApp ? ['--full-app'] : [],
         checkTestResults: false,
         isMonorepo,
+        monorepoAppPath,
         testClient: !skipTestClient,
         env: { ...env, ...(env.meteorTest || {}) },
       });
@@ -733,6 +746,7 @@ export function testMeteorRspackBundler(options) {
         commandOptions: testFullApp ? ['--full-app', '--once'] : ['--once'],
         checkTestResults: true,
         isMonorepo,
+        monorepoAppPath,
         testClient: !skipTestClient,
         env: { ...env, ...(env.meteorTestOnce || {}) },
       });
@@ -768,12 +782,13 @@ export function testMeteorRspackBundler(options) {
       await killProcessByPort(port);
     });
 
-    test(`"meteor build" / should build the app with Rspack`, async () => {
+    test(`"meteor build" / should build and run the app with Rspack`, async () => {
       // Build the app with Rspack
       const { buildOutputDir, processResult: result } = await buildMeteorApp(tempDir, {
         commandOptions: ['--directory'],
         captureOutput: true,
         isMonorepo,
+        monorepoAppPath,
         env: env.meteorBuild
       });
 
@@ -847,6 +862,48 @@ export function testMeteorRspackBundler(options) {
         if (customAssertions && customAssertions.afterBuild) {
           await customAssertions.afterBuild({ tempDir, buildOutputDir, result, fileCheckResults });
         }
+
+        // Boot the built bundle to verify it actually runs, not just that the
+        // expected files exist. Needs a MongoDB; startMongo reuses the dev
+        // bundle's mongod and skips gracefully when neither it nor MONGO_URL
+        // is available.
+        if (testBuiltApp) {
+          const mongo = await startMongo();
+          if (!mongo) {
+            console.warn('Skipping built-app boot check: no bundled mongod and no MONGO_URL set.');
+          } else {
+            let builtApp;
+            try {
+              builtApp = await runBuiltApp(buildOutputDir, {
+                port,
+                mongoUrl: mongo.mongoUrl,
+                skipNpmInstall: true, // npm install already ran above
+                env: env.builtApp,
+              });
+              console.log('Built app booted and is serving HTTP.');
+
+              // Minimal common check: the built bundle renders the app in a
+              // real browser (production assets load, app mounts, CSS applies).
+              if (!skipClient) {
+                await assertMeteorApp(port, { title: appName });
+                await assertBodyStyles({
+                  'padding': '10px',
+                  'font-family': 'sans-serif',
+                });
+              }
+
+              if (customAssertions && customAssertions.afterRunBuiltApp) {
+                await customAssertions.afterRunBuiltApp({
+                  tempDir, buildOutputDir, port, mongoUrl: mongo.mongoUrl,
+                });
+              }
+            } finally {
+              if (builtApp) await builtApp.stop();
+              await mongo.stop();
+              await killProcessByPort(port);
+            }
+          }
+        }
       } finally {
         // Clean up the build output directory
         await cleanupTempDir(buildOutputDir);
@@ -869,6 +926,7 @@ export function testMeteorRspackBundler(options) {
         const seedResult = await runMeteorApp(tempDir, port, {
           waitForOutput: "=> App running at",
           isMonorepo,
+          monorepoAppPath,
           skipWaitOn: skipClient,
           env: { ...env, ...(env.meteorRun || {}) },
         });
@@ -985,6 +1043,9 @@ export function testMeteorSkeleton(options) {
     assetsContext = 'build-assets',
     // Chunks context directory (default: 'build-chunks')
     chunksContext = 'build-chunks',
+    // Whether to boot the built bundle (node main.js) and verify it serves HTTP.
+    // Requires MongoDB; uses the dev bundle's mongod, falling back to MONGO_URL.
+    testBuiltApp = true,
   } = options;
   const devServerPortStr = String(devServerPort);
 
@@ -1184,7 +1245,7 @@ export function testMeteorSkeleton(options) {
       await killProcessByPort(port);
     });
 
-    test(`"meteor build" / should build the ${skeletonName} app`, async () => {
+    test(`"meteor build" / should build and run the ${skeletonName} app`, async () => {
       // Build the app
       const { buildOutputDir, processResult: result } = await buildMeteorApp(tempDir, {
         commandOptions: ["--directory"],
@@ -1235,6 +1296,49 @@ export function testMeteorSkeleton(options) {
         // Run custom assertions if provided
         if (customAssertions.afterBuild) {
           await customAssertions.afterBuild({ tempDir, buildOutputDir, result, fileCheckResults });
+        }
+
+        // Boot the built bundle to verify it actually runs, not just that the
+        // expected files exist. Needs a MongoDB; startMongo reuses the dev
+        // bundle's mongod and skips gracefully when neither it nor MONGO_URL
+        // is available.
+        if (testBuiltApp) {
+          const mongo = await startMongo();
+          if (!mongo) {
+            console.warn('Skipping built-app boot check: no bundled mongod and no MONGO_URL set.');
+          } else {
+            let builtApp;
+            try {
+              builtApp = await runBuiltApp(buildOutputDir, {
+                port,
+                mongoUrl: mongo.mongoUrl,
+                env: env.builtApp,
+              });
+              console.log('Built app booted and is serving HTTP.');
+
+              // Minimal common check: the built bundle renders the app in a
+              // real browser (production assets load, app mounts, CSS applies).
+              if (checkAppTitle) {
+                await assertMeteorApp(port, { title });
+              }
+              if (checkBodyStyles) {
+                await assertBodyStyles(bodyStyles || {
+                  'padding': '10px',
+                  'font-family': 'sans-serif',
+                });
+              }
+
+              if (customAssertions.afterRunBuiltApp) {
+                await customAssertions.afterRunBuiltApp({
+                  tempDir, buildOutputDir, port, mongoUrl: mongo.mongoUrl,
+                });
+              }
+            } finally {
+              if (builtApp) await builtApp.stop();
+              await mongo.stop();
+              await killProcessByPort(port);
+            }
+          }
         }
       } finally {
         // Clean up the build output directory
