@@ -34,7 +34,6 @@ const {
   getMeteorInitialAppEntrypoints,
   isMeteorAppConfigModernVerbose,
   isMeteorBundleVisualizerProject,
-  getMeteorAppPort,
   inheritMeteorToolNodeFlags,
 } = require('meteor/tools-core/lib/meteor');
 
@@ -70,52 +69,6 @@ import {
   stripRspackLabel,
 } from "./logging";
 import { isMeteorAppProfile } from "../../tools-core/lib/meteor";
-
-/**
- * Calculates the devServerPort based on process.env.PORT
- * Base port is 8077, and we add the sum of the digits of process.env.PORT
- * @returns {number} The calculated devServerPort
- */
-export function calculateDevServerPort() {
-  const port = getMeteorAppPort();
-  const basePort = 8077;
-
-  // Sum the digits of the port
-  const digitSum = port.split('').reduce((sum, digit) => sum + parseInt(digit, 10), 0);
-
-  return basePort + digitSum;
-}
-
-/**
- * Calculates the Rsdoctor client port based on process.env.PORT
- * Base port is 8885, and we add the sum of the digits of process.env.PORT
- * @returns {number} The calculated Rsdoctor client port
- */
-export function calculateRsdoctorClientPort() {
-  const port = getMeteorAppPort();
-  const basePort = 8885;
-
-  // Sum the digits of the port
-  const digitSum = port.split('').reduce((sum, digit) => sum + parseInt(digit, 10), 0);
-
-  return basePort + digitSum;
-}
-
-/**
- * Calculates the Rsdoctor server port based on process.env.PORT
- * Base port is 8885, and we add the sum of the digits of process.env.PORT + 1
- * @returns {number} The calculated Rsdoctor server port
- */
-export function calculateRsdoctorServerPort() {
-  const port = getMeteorAppPort();
-  const basePort = 8885;
-
-  // Sum the digits of the port
-  const digitSum = port.split('').reduce((sum, digit) => sum + parseInt(digit, 10), 0);
-
-  // Add 1 to differentiate from client port
-  return basePort + digitSum + 1;
-}
 
 /**
  * Helper function to check for a file with different extensions in order of priority
