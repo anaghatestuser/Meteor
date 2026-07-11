@@ -30,5 +30,6 @@ Package.onUse(function (api) {
 
 Package.onTest(function (api) {
   api.use(['tinytest', 'ecmascript', 'rspack']);
-  api.addFiles(['rspack_tests.js']);
+  // Port allocation uses Node's `net`, so these tests are server-only.
+  api.addFiles(['lib/ports.js', 'rspack_tests.js'], 'server');
 });
