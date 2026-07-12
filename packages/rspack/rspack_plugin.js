@@ -38,12 +38,13 @@ const {
   startRspackServerWatch,
   runRspackBuild,
   cleanup,
-  calculateDevServerPort,
-  calculateRsdoctorClientPort,
-  calculateRsdoctorServerPort,
   getConfigFilePath,
   getCustomConfigFilePath,
 } = require('./lib/processes');
+
+const {
+  findAvailablePort,
+} = require('./lib/ports');
 
 const {
   configureMeteorForRspack
@@ -182,9 +183,11 @@ if (isMeteorAppRun() || isMeteorAppBuild() || isMeteorAppTest()) {
       process.env.RSPACK_NATIVE = 'true';
     }
 
-    // Calculate and set the devServerPort at boot
+    // Allocate an OS-assigned devServerPort at boot, unless explicitly
+    // overridden. Deriving it from the app port collides when multiple
+    // Meteor apps run concurrently (see lib/ports.js).
     if (!process.env.RSPACK_DEVSERVER_PORT) {
-      process.env.RSPACK_DEVSERVER_PORT = calculateDevServerPort();
+      process.env.RSPACK_DEVSERVER_PORT = await findAvailablePort();
       if (isMeteorAppDebug() || isMeteorAppConfigModernVerbose()) {
         logInfo(`[i] Rspack DevServer Port: ${process.env.RSPACK_DEVSERVER_PORT}`);
       }
@@ -197,17 +200,17 @@ if (isMeteorAppRun() || isMeteorAppBuild() || isMeteorAppTest()) {
       logInfo(`[i] Rspack custom config: ${projectConfigFile}`);
     }
 
-    // Calculate and set the Rsdoctor client and server ports at boot only if bundle visualizer is enabled
+    // Allocate the Rsdoctor client and server ports at boot only if bundle visualizer is enabled
     if (isMeteorBundleVisualizerProject()) {
       if (!process.env.RSDOCTOR_CLIENT_PORT) {
-        process.env.RSDOCTOR_CLIENT_PORT = calculateRsdoctorClientPort();
+        process.env.RSDOCTOR_CLIENT_PORT = await findAvailablePort();
         if (isMeteorAppDebug() || isMeteorAppConfigModernVerbose()) {
           logInfo(`[i] Rsdoctor Client Port: ${process.env.RSDOCTOR_CLIENT_PORT}`);
         }
       }
 
       if (!process.env.RSDOCTOR_SERVER_PORT) {
-        process.env.RSDOCTOR_SERVER_PORT = calculateRsdoctorServerPort();
+        process.env.RSDOCTOR_SERVER_PORT = await findAvailablePort();
         if (isMeteorAppDebug() || isMeteorAppConfigModernVerbose()) {
           logInfo(`[i] Rsdoctor Server Port: ${process.env.RSDOCTOR_SERVER_PORT}`);
         }
