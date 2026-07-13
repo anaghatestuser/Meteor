@@ -9,6 +9,7 @@ import { sourceMapLength } from '../utils/utils.js';
 import files from '../fs/files';
 import { findAssignedGlobals } from './js-analyze.js';
 import { convert as convertColons } from '../utils/colon-converter.js';
+import rspackHelpers from '../tool-env/rspack';
 
 // A rather small cache size, assuming only one module is being linked
 // most of the time.
@@ -234,6 +235,16 @@ Object.assign(Module.prototype, {
       }
     }
 
+    if (chunks.some(chunk => chunk && chunk.rspackBundleFile)) {
+      await Profile.time(
+        'getPrelinkedFiles indexed map compose',
+        function () {
+          self._serializeWithIndexedMap(chunks, result);
+        }
+      );
+      return results;
+    }
+
     var node = new sourcemap.SourceNode(null, null, null, chunks);
 
     await Profile.time(
@@ -331,6 +342,20 @@ Object.assign(Module.prototype, {
 
         addToTree(stubArray, file.absModuleId, tree);
 
+      } else if (this._isStandaloneRspackBundle(file)) {
+        // Rspack output bundles are already fully compiled (and, in
+        // production, already minified by SWC). Folding the multi-MB
+        // bundle into the combined app.js meant re-materializing its
+        // source map on every rebuild and re-minifying the pre-minified
+        // code with the standard minifier. Instead, emit it as its own
+        // prelinked file (before app.js, so its meteorInstall call runs
+        // first) with a *.min.js serve path, which the standard JS
+        // minifier already passes through untouched. The module still
+        // registers into the shared meteorInstall tree, so the entry's
+        // `import './client-rspack.js'` resolves exactly as before.
+        // See meteor/meteor#14568.
+        this._emitStandaloneRspackBundle(file, results);
+
       } else {
         // If the file is not dynamic, then it should be included in the
         // initial bundle, so we add it to the static tree.
@@ -339,6 +364,150 @@ Object.assign(Module.prototype, {
     }
 
     return trees;
+  },
+
+  // On server archs the rspack bundle stays inside the combined app.js
+  // (the server target is never minified, and its prelinked structure
+  // feeds the JsImage writer). Historically its multi-MB source map was
+  // re-materialized through SourceMapConsumer/SourceNode on every
+  // rebuild; instead we splice the raw source in and compose the final
+  // map with indexed source-map "sections" (supported by the source-map
+  // library, source-map-support, and the Node inspector).
+  // See meteor/meteor#14568.
+  _isIndexedMapRspackBundle(file) {
+    return !! (
+      file.sourceMap &&
+      file.bundleArch &&
+      file.bundleArch.startsWith("os.") &&
+      rspackHelpers.isRspackOutputFile(file.sourcePath)
+    );
+  },
+
+  // Serialize the chunks array when it contains rspack-bundle
+  // placeholders: SourceNode segments between placeholders are
+  // serialized normally, bundle sources are appended verbatim, and the
+  // combined map is an indexed map whose sections point at each
+  // segment's (or bundle's) starting line.
+  _serializeWithIndexedMap(chunks, result) {
+    const self = this;
+    const pieces = [];
+    const sections = [];
+    let line = 0;
+    let pending = [];
+
+    function countLines(str) {
+      let n = 0;
+      let i = -1;
+      while ((i = str.indexOf("\n", i + 1)) !== -1) {
+        ++n;
+      }
+      return n;
+    }
+
+    // Emit a code piece, making sure it ends at a line start so the
+    // next section's offset can use column 0.
+    function emit(code) {
+      if (!code) {
+        return;
+      }
+      if (code.charAt(code.length - 1) !== "\n") {
+        code += "\n";
+      }
+      pieces.push(code);
+      line += countLines(code);
+    }
+
+    function flushSegment() {
+      if (!pending.length) {
+        return;
+      }
+      const node = new sourcemap.SourceNode(null, null, null, pending);
+      pending = [];
+      const swsm = node.toStringWithSourceMap({
+        file: self.combinedServePath,
+      });
+      const map = swsm.map.toJSON();
+      if (map.mappings) {
+        sections.push({ offset: { line, column: 0 }, map });
+      }
+      emit(swsm.code);
+    }
+
+    for (const chunk of chunks) {
+      if (chunk && chunk.rspackBundleFile) {
+        flushSegment();
+        const file = chunk.rspackBundleFile;
+        emit(file._getClosureHeader());
+        sections.push({
+          offset: { line, column: 0 },
+          map: file.sourceMap,
+        });
+        emit(file.source);
+        emit(file._getClosureFooter());
+      } else {
+        pending.push(chunk);
+      }
+    }
+    flushSegment();
+
+    result.source = pieces.join("");
+    result.sourceMap = sections.length
+      ? { version: 3, file: self.combinedServePath, sections }
+      : null;
+  },
+
+  _isStandaloneRspackBundle(file) {
+    return !! (
+      file.meteorInstallOptions &&
+      file.absModuleId &&
+      file.bundleArch &&
+      file.bundleArch.startsWith("web.") &&
+      // The legacy arch re-compiles the bundle with Babel, so its output
+      // is no longer pre-minified and must keep flowing through the
+      // normal linker + minifier pipeline.
+      file.bundleArch.indexOf("legacy") === -1 &&
+      // With client top-level await enabled, fullLink wraps every
+      // prelinked app file with the runtime header/footer (including the
+      // eager-require footer), which would run requires before app.js
+      // has registered the rest of the module tree. Keep the bundle
+      // inside the combined app.js in that mode.
+      ! enableClientTLA &&
+      rspackHelpers.isRspackOutputFile(file.sourcePath)
+    );
+  },
+
+  _emitStandaloneRspackBundle(file, results) {
+    const segments = file.absModuleId.split("/").filter(Boolean);
+    let treeOpen = "";
+    let treeClose = "";
+    segments.forEach(segment => {
+      treeOpen += "{" + JSON.stringify(segment) + ":";
+      treeClose += "}";
+    });
+    const source =
+      "meteorInstall(" + treeOpen +
+      file._getClosureHeader() + "\n" +
+      file.source + "\n" +
+      file._getClosureFooter() +
+      treeClose + "," +
+      this._stringifyInstallOptions(file.meteorInstallOptions) +
+      ");\n";
+
+    // Derive the serve path from the full module id so distinct bundles
+    // (client/test, different build contexts) never collide with each
+    // other, and it stays inside the build-context namespace the rspack
+    // integration already reserves (and gitignores) in the app.
+    const servePath =
+      "/" + segments.join("/").replace(/\.js$/, ".min.js");
+
+    // Unshift so the registration script comes before the combined
+    // app.js file that requires the module.
+    results.unshift({
+      source,
+      servePath,
+      sourceMap: null,
+      hash: file._inputHash,
+    });
   },
 
   // Take the tree generated in getPrelinkedFiles and populate the chunks
@@ -376,9 +545,17 @@ Object.assign(Module.prototype, {
       } else if (t instanceof File) {
         ++moduleCount;
 
-        chunks.push(await t.getPrelinkedOutput({
-          sourceWidth,
-        }));
+        if (self._isIndexedMapRspackBundle(t)) {
+          // Emit a placeholder instead of materializing the multi-MB
+          // bundle (and its map) into a SourceNode; getPrelinkedFiles
+          // splices the raw source back in and composes the final map
+          // via indexed source-map sections. See meteor/meteor#14568.
+          chunks.push({ rspackBundleFile: t });
+        } else {
+          chunks.push(await t.getPrelinkedOutput({
+            sourceWidth,
+          }));
+        }
       } else if (_.isObject(t)) {
         chunks.push("{");
         const keys = Object.keys(t);
@@ -454,6 +631,9 @@ Object.assign(Module.prototype, {
 // Insert the given value into the tree by splitting the path and
 // creating/following nested objects properties named by each component of
 // the split path.
+// Exported for unit tests.
+export { Module };
+
 export function addToTree(value, path, tree) {
   const parts = path.split("/");
   const lastIndex = parts.length - 1;
@@ -1046,6 +1226,9 @@ function getFooter ({
   return chunks.join('');
 }
 
+// Exported for unit tests.
+export { wrapWithHeaderAndFooter };
+
 function wrapWithHeaderAndFooter(files, header, footer) {
   // Bias the source map by the length of the header without
   // (fully) parsing and re-serializing it. (We used to do this
@@ -1068,7 +1251,19 @@ function wrapWithHeaderAndFooter(files, header, footer) {
 
     if (file.sourceMap) {
       var sourceMap = file.sourceMap;
-      sourceMap.mappings = headerContent + sourceMap.mappings;
+      if (sourceMap.sections) {
+        // Indexed maps (produced for rspack bundles) are biased by
+        // shifting each section's offset instead of its mappings.
+        sourceMap.sections = sourceMap.sections.map(section => ({
+          ...section,
+          offset: {
+            line: section.offset.line + headerLines,
+            column: section.offset.column,
+          },
+        }));
+      } else {
+        sourceMap.mappings = headerContent + sourceMap.mappings;
+      }
       return {
         source: header + file.source + footer,
         sourcePath: file.sourcePath,
