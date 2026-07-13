@@ -105,6 +105,8 @@ export class PackageAPI {
 
     this.releaseRecords = [];
     this.pendingPromises = [];
+    this._typesEntry = null;
+    this._typesModules = null;
   }
 
   // Called when this package wants to make another package be
@@ -423,6 +425,70 @@ export class PackageAPI {
     // Watch out - we rely on the levels of stack traces inside this
     // function so don't wrap it in another function without changing that logic
     this._addFiles("assets", paths, arch);
+  }
+
+  /**
+   * `@memberOf` PackageAPI
+   * `@instance`
+   * `@summary` Declare the TypeScript type declaration entry point for this
+   * package.
+   * `@locus` package.js
+   * @param {String} typesEntry Path to the main .d.ts file (relative to the
+   *   package directory), e.g. `'my-package.d.ts'`.
+   * @param {Object} [options]
+   * @param {Object} [options.modules] A mapping of sub-path names to .d.ts
+   *   file paths, enabling sub-path imports such as
+   *   `import { X } from 'meteor/pkg/sub-path'`.
+   *   Example: `{ suspense: 'suspense.d.ts' }`.
+   */
+  types(typesEntry, options = {}) {
+    if (this._typesEntry !== null) {
+      buildmessage.error('api.types() may only be called once per package.',
+        { useMyCaller: true });
+      return;
+    }
+
+    if (typeof typesEntry !== 'string' || !typesEntry.trim()) {
+      buildmessage.error(
+        'api.types() requires a non-empty path to a .d.ts file as its first argument.',
+        { useMyCaller: true }
+      );
+      return;
+    }
+
+    if (options.modules !== undefined && (
+      typeof options.modules !== 'object' || options.modules === null ||
+      Array.isArray(options.modules)
+    )) {
+      buildmessage.error(
+        'api.types(): options.modules must be an object mapping sub-path names to .d.ts file paths.',
+        { useMyCaller: true }
+      );
+      return;
+    }
+
+    this._typesEntry = typesEntry;
+    this._typesModules = (options && options.modules) || null;
+
+    // Register the .d.ts files as assets in both client and server so they
+    // are included in the isopack regardless of whether the package is
+    // client-only, server-only, or universal.  The types generator reads all
+    // unibuilds and deduplicates by path, so having the same .d.ts in both
+    // arches is harmless.
+    const filesToAdd = [typesEntry];
+    if (this._typesModules) {
+      for (const [name, modulePath] of Object.entries(this._typesModules)) {
+        if (typeof modulePath !== 'string' || !modulePath.trim()) {
+          buildmessage.error(
+            `api.types(): options.modules.${name} must be a non-empty .d.ts path.`,
+            { useMyCaller: true }
+          );
+          return;
+        }
+        filesToAdd.push(modulePath);
+      }
+    }
+    this._addFiles('assets', filesToAdd, ['server', 'client']);
   }
 
   /**

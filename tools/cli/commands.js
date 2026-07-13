@@ -1674,6 +1674,48 @@ https://guide.meteor.com/cordova.html#submitting-android
 };
 
 ///////////////////////////////////////////////////////////////////////////////
+// types
+///////////////////////////////////////////////////////////////////////////////
+main.registerCommand({
+  name: 'types',
+  maxArgs: 0,
+  requiresApp: true,
+  options: {
+    'allow-incompatible-update': { type: Boolean },
+
+    // This option has never done anything, but we are keeping it for
+    // backwards compatibility since it existed for 7 years before adding
+    // the correctly named option
+    'allow-incompatible-updates': { type: Boolean }
+  },
+  catalogRefresh: new catalog.Refresh.Never()
+}, async function (options) {
+  const { appDir } = options;
+
+  const hasTsConfig = files.exists(files.pathJoin(appDir, 'tsconfig.json'));
+  const hasJsConfig = files.exists(files.pathJoin(appDir, 'jsconfig.json'));
+
+  if (! hasTsConfig && ! hasJsConfig) {
+    Console.info('=> No tsconfig.json or jsconfig.json found. Nothing to do.');
+    return 0;
+  }
+
+  const projectContext = new projectContextModule.ProjectContext({
+    projectDir: appDir,
+    serverArchitectures: [archinfo.host()],
+    allowIncompatibleUpdate: options['allow-incompatible-update']
+  });
+
+  await main.captureAndExit(
+    '=> Errors prevented type generation:',
+    async () => await projectContext.prepareProjectForBuild()
+  );
+
+  console.log(green`=> Generated package type declarations.`);
+  return 0;
+});
+
+///////////////////////////////////////////////////////////////////////////////
 // lint
 ///////////////////////////////////////////////////////////////////////////////
 main.registerCommand({
