@@ -852,6 +852,7 @@ Object.assign(RemoteCatalog.prototype, {
   // Returns the default release version on the DEFAULT_TRACK, or for a
   // given release track.
   getDefaultReleaseVersion: async function (track) {
+    Console.debug('getDefaultReleaseVersion', track);
     var self = this;
     var versionRecord = await self.getDefaultReleaseVersionRecord(track);
     if (! versionRecord)
@@ -863,6 +864,8 @@ Object.assign(RemoteCatalog.prototype, {
   // given release track.
   getDefaultReleaseVersionRecord: async function (track) {
     var self = this;
+
+    Console.debug('getDefaultReleaseVersionRecord', track);
 
     if (!track)
       track = exports.DEFAULT_TRACK;
@@ -993,7 +996,7 @@ Object.assign(RemoteCatalog.prototype, {
   }
 });
 
-// SQLite has a bizarre philosophy about automaticaly converting between
+// SQLite has a bizarre philosophy about automatically converting between
 // different data types, such as strings and floating point numbers:
 // https://www.sqlite.org/quirks.html#flexible_typing
 //

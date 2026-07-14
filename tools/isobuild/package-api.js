@@ -519,6 +519,15 @@ export class PackageAPI {
   versionsFrom(releases) {
     var self = this;
 
+    // When running from a checkout (e.g., in CI or during isopacket building),
+    // catalog.official may not be initialized yet, so we can't validate release
+    // versions referenced in versionsFrom(). Skip validation in checkout mode.
+    const files = require('../fs/files.ts');
+    if (files.inCheckout()) {
+      // Skip silently; catalog.official is not available in checkout mode
+      return;
+    }
+
     // Packages in isopackets really ought to be in the core release, by
     // definition, so saying that they should use versions from another
     // release doesn't make sense. Moreover, if we're running from a
