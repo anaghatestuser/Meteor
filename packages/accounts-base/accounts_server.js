@@ -1442,9 +1442,30 @@ export class AccountsServer extends AccountsCommon {
       // XXX Maybe we should re-use the selector above and notice if the update
       //     touches nothing?
       setAttrs = { ...setAttrs, ...opts };
-      await this.users.updateAsync(user._id, {
-        $set: setAttrs
-      });
+
+      // Sync email from OAuth service data to user.emails array if present
+      const updateQuery = { $set: setAttrs };
+      if (serviceData.email) {
+        // Normalize email to lowercase for case-insensitive comparison
+        const normalizedEmail = serviceData.email.toLowerCase();
+
+        // Check if the email address already exists in the user's emails array
+        const existingEmailIndex = (user.emails || []).findIndex(
+          e => e.address.toLowerCase() === normalizedEmail
+        );
+
+        if (existingEmailIndex === -1) {
+          // Email doesn't exist, add it with $push
+          updateQuery.$push = {
+            emails: { address: serviceData.email, verified: true }
+          };
+        } else {
+          // Email exists, update verified to true
+          updateQuery.$set[`emails.${existingEmailIndex}.verified`] = true;
+        }
+      }
+
+      await this.users.updateAsync(user._id, updateQuery);
 
       return {
         type: serviceName,
@@ -1454,6 +1475,12 @@ export class AccountsServer extends AccountsCommon {
       // Create a new user with the service data.
       user = {services: {}};
       user.services[serviceName] = serviceData;
+
+      // Sync email from OAuth service data to user.emails array if present
+      if (serviceData.email) {
+        user.emails = [{ address: serviceData.email, verified: true }];
+      }
+
       const userId = await this.insertUserDoc(opts, user);
       return {
         type: serviceName,
