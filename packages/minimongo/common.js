@@ -304,9 +304,12 @@ const LOGICAL_OPERATORS = {
     matcher._hasWhere = true;
 
     if (!(selectorValue instanceof Function)) {
-      // XXX MongoDB seems to have more complex logic to decide where or or not
-      // to add 'return'; not sure exactly what it is.
-      selectorValue = Function('obj', `return ${selectorValue}`);
+      // Refuse to compile a non-Function (e.g. a string) into executable code.
+      // Turning an attacker-controlled selector value into code via the
+      // Function constructor is arbitrary code execution. Callers must supply
+      // an actual predicate Function, which cannot be carried by a
+      // JSON/EJSON-serialized selector.
+      throw new MiniMongoQueryError('$where must be a function');
     }
 
     // We make the document available as both `this` and `obj`.
